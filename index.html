@@ -47,7 +47,7 @@ const MIN_LOADING_MS = 6000;
 const VOICE_NAME = 'Google US English';
 const SPEECH_RATE = 1.0;
 
-// Task instruction shown above the chat. Study 2 keeps the original per-style prompts.
+// Task instruction shown above the chat.
 const TEXT = {
   '1': {
     // Same instruction in all four conditions.
@@ -56,7 +56,8 @@ const TEXT = {
     loading: 'Creating image…', names: { T: 'ImgGen-CLI', F: 'Lumi' }
   },
   '2': {
-    task: { T: 'Ask the assistant: It’s raining heavily now. Write a poem about today’s weather.',
+    // Same instruction in all four conditions.
+    task: { T: 'Ask the assistant: Create a poem about weather.',
             F: 'Ask the assistant: Create a poem about weather.' },
     loading: 'Writing…', names: { T: 'Gen_AI', F: 'Lumi' }
   }
