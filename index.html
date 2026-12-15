@@ -64,13 +64,21 @@ const TEXT = {
 
 // ===== Condition from the URL =====
 const q = new URLSearchParams(location.search);
+// Read the condition from the address. Case and spaces are ignored.
+// A missing or unknown value stops the page instead of silently falling back to a default condition.
+const val = k => (q.get(k) || '').trim().toLowerCase();
+const STUDY_OK = { '1': '1', '2': '2' };
+const STYLE_OK = { t: 'T', thinking: 'T', f: 'F', feeling: 'F' };
+const MODE_OK = { typed: 'typed', typing: 'typed', text: 'typed', spoken: 'spoken', speech: 'spoken', voice: 'spoken' };
 const C = {
-  study: q.get('study') === '2' ? '2' : '1',
-  style: q.get('style') === 'F' ? 'F' : 'T',
-  mode: q.get('mode') === 'spoken' ? 'spoken' : 'typed',
-  pid: (q.get('pid') || '').slice(0, 64),
+  study: STUDY_OK[val('study')],
+  style: STYLE_OK[val('style')],
+  mode: MODE_OK[val('mode')],
+  pid: (q.get('pid') || '').trim().slice(0, 64),
   ret: /^https:\/\//.test(q.get('return') || '') ? q.get('return') : ''
 };
+const LINK_OK = !!(C.study && C.style && C.mode);
+if (!LINK_OK) { C.study = C.study || '1'; C.style = C.style || 'T'; C.mode = C.mode || 'typed'; }
 C.name = TEXT[C.study].names[C.style];
 const state = { pid: C.pid, study: C.study, style: C.style, mode: C.mode, history: [] };
 const $ = id => document.getElementById(id);
@@ -227,6 +235,10 @@ function buildSpoken() {
 // ===== Start gate: desktop Chrome only, microphone check =====
 (function gate() {
   const g = $('gate');
+  if (!LINK_OK) {
+    g.textContent = 'This link is incomplete. Please return to the survey and use the link provided there.';
+    logEvent('bad_link', location.search); return;
+  }
   if (/Mobi|Android|iPhone|iPad/i.test(navigator.userAgent)) {
     g.textContent = 'This study must be completed on a desktop or laptop computer.'; return;
   }
