@@ -1,0 +1,273 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Assistant</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background: #fff; color: #1f1f1f; }
+  #wrap { max-width: 760px; margin: 0 auto; height: 100vh; display: flex; flex-direction: column; }
+  #task { padding: 14px 18px; background: #f4f6f8; border-bottom: 1px solid #e3e6ea; font-size: 15px; line-height: 1.45; }
+  #log { flex: 1; overflow-y: auto; padding: 18px; }
+  .row { margin: 12px 0; display: flex; flex-direction: column; }
+  .row.user { align-items: flex-end; }
+  .who { font-size: 13px; font-weight: 600; margin-bottom: 4px; color: #444; }
+  .bubble { max-width: 82%; padding: 10px 14px; border-radius: 16px; font-size: 16px; line-height: 1.5; white-space: pre-wrap; }
+  .user .bubble { background: #e8eef7; }
+  .bot .bubble { background: #f1f1f1; }
+  .bubble img { display: block; max-width: 320px; width: 100%; border-radius: 10px; }
+  .note { font-size: 14px; color: #666; font-style: italic; }
+  .file { display: inline-flex; align-items: center; gap: 8px; padding: 10px 14px; border: 1px solid #d5d9de; border-radius: 12px; background: #fff; cursor: pointer; font-size: 15px; }
+  .file:before { content: "\1F4C4"; }
+  #bar { padding: 12px 18px; border-top: 1px solid #e3e6ea; display: flex; gap: 10px; align-items: center; justify-content: center; }
+  #text { flex: 1; padding: 12px 14px; font-size: 16px; border: 1px solid #c9ced4; border-radius: 22px; outline: none; font-family: inherit; }
+  button { font-family: inherit; font-size: 15px; padding: 11px 18px; border: 0; border-radius: 22px; background: #1f1f1f; color: #fff; cursor: pointer; }
+  button:disabled { opacity: .35; cursor: default; }
+  #mic.rec { background: #c62828; }
+  #status { font-size: 14px; color: #666; }
+  #modal { position: fixed; inset: 0; background: rgba(0,0,0,.45); display: none; align-items: center; justify-content: center; }
+  #modal > div { background: #fff; width: min(560px, 92vw); max-height: 80vh; overflow: auto; padding: 28px; border-radius: 12px; white-space: pre-wrap; font-size: 16px; line-height: 1.6; }
+  #gate { position: fixed; inset: 0; background: #fff; display: flex; flex-direction: column; gap: 16px; align-items: center; justify-content: center; padding: 24px; text-align: center; font-size: 16px; line-height: 1.5; }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <div id="task"></div>
+  <div id="log"></div>
+  <div id="bar"></div>
+</div>
+<div id="modal"><div id="modalBody"></div></div>
+<div id="gate"></div>
+
+<script>
+// ===== Paste the /exec URL of each Apps Script deployment here =====
+const API = {
+  '1': 'https://script.google.com/macros/s/AKfycbxNL27NAtfaDBWFeBFjPbifqtAHG3n32ITZUWy2crABt2gPqZ6M969dDrX2dehcaiO8/exec',
+  '2': 'https://script.google.com/macros/s/AKfycbzcqSruvi3-p4wEceZMc6muXRHbAv895H2tvx_Dh26D2VxJQgyTiUutAv476m-7ZfU/exec'
+};
+const MIN_LOADING_MS = 6000;
+// Assistant voice for spoken conditions: Chrome's built-in voice, the same for every participant.
+const VOICE_NAME = 'Google US English';
+const SPEECH_RATE = 1.0;
+
+// Task instruction shown above the chat. Study 2 keeps the original per-style prompts.
+const TEXT = {
+  '1': {
+    // Same instruction in all four conditions.
+    task: { T: 'Your goal: an image of a model holding a vivid red handbag on a beach, with the sea behind her and a clear sky with no sun. Ask the assistant: \u201CCreate an image of a model holding a red handbag against a sea backdrop.\u201D If the assistant asks you anything, answer based on your goal.',
+            F: 'Your goal: an image of a model holding a vivid red handbag on a beach, with the sea behind her and a clear sky with no sun. Ask the assistant: \u201CCreate an image of a model holding a red handbag against a sea backdrop.\u201D If the assistant asks you anything, answer based on your goal.' },
+    loading: 'Creating image…', names: { T: 'ImgGen-CLI', F: 'Lumi' }
+  },
+  '2': {
+    task: { T: 'Ask the assistant: It’s raining heavily now. Write a poem about today’s weather.',
+            F: 'Ask the assistant: Create a poem about weather in word file.' },
+    loading: 'Writing…', names: { T: 'Gen_AI', F: 'Lumi' }
+  }
+};
+
+// ===== Condition from the URL =====
+const q = new URLSearchParams(location.search);
+const C = {
+  study: q.get('study') === '2' ? '2' : '1',
+  style: q.get('style') === 'F' ? 'F' : 'T',
+  mode: q.get('mode') === 'spoken' ? 'spoken' : 'typed',
+  pid: (q.get('pid') || '').slice(0, 64),
+  ret: /^https:\/\//.test(q.get('return') || '') ? q.get('return') : ''
+};
+C.name = TEXT[C.study].names[C.style];
+const state = { pid: C.pid, study: C.study, style: C.style, mode: C.mode, history: [] };
+const $ = id => document.getElementById(id);
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+let retries = 0, busy = false, done = false;
+
+// text/plain avoids a CORS preflight, which Apps Script does not answer.
+async function call(fn, extra) {
+  const r = await fetch(API[C.study], {
+    method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+    body: JSON.stringify(Object.assign({ fn, state }, extra || {}))
+  });
+  const j = await r.json();
+  if (j.error) throw new Error(j.error);
+  return j;
+}
+const logEvent = (event, text) => call('log', { event, text }).catch(() => {});
+
+$('task').textContent = TEXT[C.study].task[C.style];
+
+// ===== Rendering =====
+function row(cls, who) {
+  const r = document.createElement('div'); r.className = 'row ' + cls;
+  if (who) { const w = document.createElement('div'); w.className = 'who'; w.textContent = who; r.appendChild(w); }
+  const b = document.createElement('div'); b.className = 'bubble'; r.appendChild(b);
+  $('log').appendChild(r); $('log').scrollTop = $('log').scrollHeight;
+  return b;
+}
+function userBubble(text) { row('user', 'You').textContent = text; }
+
+// Typed: show the text. Spoken: speak it only, show a speaking indicator, leave no text.
+async function say(text) {
+  const b = row('bot', C.name);
+  if (C.mode === 'typed') { b.textContent = text; return; }
+  b.className = 'bubble note'; b.textContent = 'Speaking\u2026';
+  await speak(text);
+  b.parentNode.remove();
+}
+function showImage(file) { const i = new Image(); i.src = 'images/' + file; i.alt = ''; row('bot', C.name).appendChild(i); }
+function showFile(poem) {
+  const f = document.createElement('span'); f.className = 'file'; f.textContent = 'Poem.docx';
+  f.onclick = () => { $('modalBody').textContent = poem; $('modal').style.display = 'flex'; logEvent('open_poem', ''); };
+  row('bot', C.name).appendChild(f);
+}
+$('modal').onclick = e => { if (e.target.id === 'modal') $('modal').style.display = 'none'; };
+
+// ===== Voice: Chrome speech synthesis =====
+let voice = null;
+function pickVoice() {
+  const vs = speechSynthesis.getVoices();
+  voice = vs.find(v => v.name === VOICE_NAME) || vs.find(v => v.lang === 'en-US') || null;
+  return voice;
+}
+function loadVoices() {
+  return new Promise(res => {
+    if (pickVoice()) return res(voice);
+    speechSynthesis.onvoiceschanged = () => res(pickVoice());
+    setTimeout(() => res(pickVoice()), 2000);
+  });
+}
+// Chrome stops long utterances after about 15 s, so speak sentence by sentence.
+function speak(text) {
+  const parts = text.match(/[^.!?\u2026]+[.!?\u2026]*\s*/g) || [text];
+  return parts.reduce((p, part) => p.then(() => new Promise(res => {
+    const u = new SpeechSynthesisUtterance(part.trim());
+    if (voice) u.voice = voice;
+    u.lang = 'en-US'; u.rate = SPEECH_RATE;
+    u.onend = u.onerror = () => res();
+    speechSynthesis.speak(u);
+  })), Promise.resolve());
+}
+
+// ===== Conversation =====
+async function send(text) {
+  if (busy || done) return;
+  busy = true; setInput(false);
+  state.history.push({ role: 'user', text });
+  if (C.mode === 'typed') userBubble(text);
+  logEvent('user', text);
+  try {
+    if (C.style === 'T') {
+      await produce(null);
+    } else {
+      const r = await call('reply');
+      state.history.push({ role: 'model', text: r.say });
+      await say(r.say);
+      if (r.next === 'generate') await produce(r.gen);
+    }
+  } catch (err) {
+    logEvent('client_error', String(err));
+    row('bot', C.name).textContent = 'Something went wrong. Please reload the page and try again.';
+  }
+  busy = false; if (!done) setInput(true);
+}
+
+async function produce(gen) {
+  const l = row('bot', C.name); l.className = 'bubble note'; l.textContent = TEXT[C.study].loading;
+  const [g] = await Promise.all([call('generate', { gen }), sleep(MIN_LOADING_MS)]);
+  l.parentNode.remove();
+  const result = () => g.image ? showImage(g.image) : showFile(g.poem);
+  if (g.postFirst) { if (g.post) await say(g.post); result(); }
+  else { result(); if (g.post) await say(g.post); }
+  finish();
+}
+
+function finish() {
+  done = true;
+  logEvent('complete', 'retries=' + retries);
+  $('bar').innerHTML = '';
+  const b = document.createElement('button'); b.textContent = 'Continue';
+  b.onclick = () => {
+    if (!C.ret) { b.textContent = 'Finished. Please return to the survey.'; return; }
+    const u = new URL(C.ret);
+    u.searchParams.set('pid', C.pid); u.searchParams.set('style', C.style); u.searchParams.set('mode', C.mode);
+    location.href = u.toString();
+  };
+  $('bar').appendChild(b);
+}
+
+// ===== Input =====
+let rec = null;
+function setInput(on) {
+  const el = $('text') || $('mic'); if (el) el.disabled = !on;
+  const s = $('sendBtn'); if (s) s.disabled = !on;
+  if (on && $('text')) $('text').focus();
+}
+
+function buildTyped() {
+  $('bar').innerHTML = '<input id="text" placeholder="Type your message" autocomplete="off"><button id="sendBtn">Send</button>';
+  const go = () => { const v = $('text').value.trim(); if (v) { $('text').value = ''; send(v); } };
+  $('sendBtn').onclick = go;
+  $('text').onkeydown = e => { if (e.key === 'Enter') go(); };
+  $('text').onpaste = e => e.preventDefault();   // the request must be typed, not pasted
+  $('text').focus();
+}
+
+function buildSpoken() {
+  $('bar').innerHTML = '<button id="mic">🎤 Tap to speak</button><span id="status"></span>';
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  $('mic').onclick = () => {
+    if (busy || rec || done) return;
+    rec = new SR(); rec.lang = 'en-US'; rec.interimResults = false; rec.maxAlternatives = 1;
+    let got = '';
+    $('mic').classList.add('rec'); $('mic').textContent = 'Listening…'; $('status').textContent = '';
+    rec.onresult = e => { got = e.results[0][0].transcript.trim(); };
+    rec.onerror = e => logEvent('sr_error', e.error);
+    rec.onend = () => {
+      rec = null; $('mic').classList.remove('rec'); $('mic').textContent = '🎤 Tap to speak';
+      if (got) send(got);                         // sent as transcribed, never shown
+      else { retries++; $('status').textContent = 'Please say it again clearly.'; logEvent('retry', String(retries)); }
+    };
+    rec.start();
+  };
+}
+
+// ===== Start gate: desktop Chrome only, microphone check =====
+(function gate() {
+  const g = $('gate');
+  if (/Mobi|Android|iPhone|iPad/i.test(navigator.userAgent)) {
+    g.textContent = 'This study must be completed on a desktop or laptop computer.'; return;
+  }
+  // All four conditions require desktop Google Chrome, so browser-based dropout is the same across conditions.
+  // Edge, Opera and Brave also report "Chrome" but use different voices and speech recognition.
+  const brands = (navigator.userAgentData && navigator.userAgentData.brands || []).map(b => b.brand);
+  const isChrome = brands.length ? brands.includes('Google Chrome')
+    : /Chrome\//.test(navigator.userAgent) && !/Edg\/|OPR\/|SamsungBrowser/.test(navigator.userAgent);
+  if (!isChrome || navigator.brave) {
+    g.textContent = 'This study must be completed in Google Chrome. Please copy this page\u2019s address into Chrome and continue there.';
+    logEvent('blocked_browser', navigator.userAgent); return;
+  }
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (C.mode === 'spoken' && !SR) {
+    g.textContent = 'This study requires Google Chrome on a computer with a working microphone.'; return;
+  }
+  const p = document.createElement('div');
+  p.textContent = C.mode === 'spoken'
+    ? 'You will talk with an AI assistant using your voice. Turn your sound on, press Start, and allow microphone access.'
+    : 'You will chat with an AI assistant by typing. Press Start to begin.';
+  const b = document.createElement('button'); b.textContent = 'Start';
+  b.onclick = async () => {
+    if (C.mode === 'spoken') {
+      try { (await navigator.mediaDevices.getUserMedia({ audio: true })).getTracks().forEach(t => t.stop()); }
+      catch (e) { p.textContent = 'Microphone access is required. Please allow it and reload the page.'; logEvent('mic_denied', String(e)); return; }
+      const v = await loadVoices();
+      if (!v) { p.textContent = 'Your browser has no English voice available. Please use Google Chrome.'; logEvent('no_voice', ''); return; }
+      buildSpoken();
+      logEvent('voice', v.name);
+    } else { buildTyped(); }
+    logEvent('start', navigator.userAgent);
+    g.remove();
+  };
+  g.append(p, b);
+})();
+</script>
+</body>
+</html>
