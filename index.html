@@ -18,16 +18,13 @@
   .bot .bubble { background: #f1f1f1; }
   .bubble img { display: block; max-width: 320px; width: 100%; border-radius: 10px; }
   .note { font-size: 14px; color: #666; font-style: italic; }
-  .file { display: inline-flex; align-items: center; gap: 8px; padding: 10px 14px; border: 1px solid #d5d9de; border-radius: 12px; background: #fff; cursor: pointer; font-size: 15px; }
-  .file:before { content: "\1F4C4"; }
+  .bubble.poem { background: #fff; border: 1px solid #d5d9de; font-family: Georgia, "Times New Roman", serif; font-size: 17px; line-height: 1.7; padding: 16px 20px; }
   #bar { padding: 12px 18px; border-top: 1px solid #e3e6ea; display: flex; gap: 10px; align-items: center; justify-content: center; }
   #text { flex: 1; padding: 12px 14px; font-size: 16px; border: 1px solid #c9ced4; border-radius: 22px; outline: none; font-family: inherit; }
   button { font-family: inherit; font-size: 15px; padding: 11px 18px; border: 0; border-radius: 22px; background: #1f1f1f; color: #fff; cursor: pointer; }
   button:disabled { opacity: .35; cursor: default; }
   #mic.rec { background: #c62828; }
   #status { font-size: 14px; color: #666; }
-  #modal { position: fixed; inset: 0; background: rgba(0,0,0,.45); display: none; align-items: center; justify-content: center; }
-  #modal > div { background: #fff; width: min(560px, 92vw); max-height: 80vh; overflow: auto; padding: 28px; border-radius: 12px; white-space: pre-wrap; font-size: 16px; line-height: 1.6; }
   #gate { position: fixed; inset: 0; background: #fff; display: flex; flex-direction: column; gap: 16px; align-items: center; justify-content: center; padding: 24px; text-align: center; font-size: 16px; line-height: 1.5; }
 </style>
 </head>
@@ -37,7 +34,6 @@
   <div id="log"></div>
   <div id="bar"></div>
 </div>
-<div id="modal"><div id="modalBody"></div></div>
 <div id="gate"></div>
 
 <script>
@@ -61,7 +57,7 @@ const TEXT = {
   },
   '2': {
     task: { T: 'Ask the assistant: It’s raining heavily now. Write a poem about today’s weather.',
-            F: 'Ask the assistant: Create a poem about weather in word file.' },
+            F: 'Ask the assistant: Create a poem about weather.' },
     loading: 'Writing…', names: { T: 'Gen_AI', F: 'Lumi' }
   }
 };
@@ -114,12 +110,9 @@ async function say(text) {
   b.parentNode.remove();
 }
 function showImage(file) { const i = new Image(); i.src = 'images/' + file; i.alt = ''; row('bot', C.name).appendChild(i); }
-function showFile(poem) {
-  const f = document.createElement('span'); f.className = 'file'; f.textContent = 'Poem.docx';
-  f.onclick = () => { $('modalBody').textContent = poem; $('modal').style.display = 'flex'; logEvent('open_poem', ''); };
-  row('bot', C.name).appendChild(f);
+function showPoem(poem) {
+  const b = row('bot', C.name); b.classList.add('poem'); b.textContent = poem;
 }
-$('modal').onclick = e => { if (e.target.id === 'modal') $('modal').style.display = 'none'; };
 
 // ===== Voice: Chrome speech synthesis =====
 let voice = null;
@@ -174,9 +167,10 @@ async function produce(gen) {
   const l = row('bot', C.name); l.className = 'bubble note'; l.textContent = TEXT[C.study].loading;
   const [g] = await Promise.all([call('generate', { gen }), sleep(MIN_LOADING_MS)]);
   l.parentNode.remove();
-  const result = () => g.image ? showImage(g.image) : showFile(g.poem);
-  if (g.postFirst) { if (g.post) await say(g.post); result(); }
-  else { result(); if (g.post) await say(g.post); }
+  // The result (image or poem) appears first, then the closing line ("Task complete." or Lumi's line).
+  // The poem is shown on screen in both modalities, like the image; it is not read aloud.
+  if (g.image) showImage(g.image); else showPoem(g.poem);
+  if (g.post) await say(g.post);
   finish();
 }
 
